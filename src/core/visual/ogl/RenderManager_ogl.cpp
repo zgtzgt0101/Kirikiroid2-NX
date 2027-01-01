@@ -818,6 +818,7 @@ protected:
 			break;
 		}
 
+		unsigned int pixsize = getPixelSize();
 		switch (pitch & 7) {
 		case 0: glPixelStorei(GL_UNPACK_ALIGNMENT, 8); break;
 		case 2: glPixelStorei(GL_UNPACK_ALIGNMENT, 2); break;
@@ -826,9 +827,33 @@ protected:
 		default: glPixelStorei(GL_UNPACK_ALIGNMENT, 1); break;
 		}
 
+		// [K2NX-FIX] honour the real row stride. GL_UNPACK_ROW_LENGTH is in
+		// pixels. When the pitch differs from the tightly packed row size and
+		// the context lacks EXT_unpack_subimage, repack the rows into a
+		// temporary buffer (same pattern as InternalUpdate below).
+		const void *src = pixel;
+		std::vector<unsigned char> repacked;
+		if (pitch != intw * pixsize) {
+			if (GL_CHECK_unpack_subimage) {
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(pitch / pixsize));
+			} else {
+				unsigned int arrpitch = intw * pixsize;
+				repacked.resize((size_t)arrpitch * inth);
+				const unsigned char *s = (const unsigned char *)pixel;
+				unsigned char *d = repacked.data();
+				for (unsigned int i = 0; i < inth; ++i, s += pitch, d += arrpitch)
+					memcpy(d, s, arrpitch);
+				src = repacked.data();
+			}
+		}
+
 		TVPCheckMemory();
 		_glBindTexture2D(texture);
-		glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, intw, inth, 0, pixfmt, GL_UNSIGNED_BYTE, pixel);
+		glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, intw, inth, 0, pixfmt, GL_UNSIGNED_BYTE, src);
+
+		// restore pixel-store state so other uploads are unaffected
+		if (GL_CHECK_unpack_subimage) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
 		internalW = intw; internalH = inth;
 		_totalVMemSize += internalW * internalH * getPixelSize();
@@ -1147,13 +1172,15 @@ public:
 			texinfo.Width = rc.get_width();
 			assert(texinfo.Width <= GetMaxTextureWidth());
 			glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, texinfo.Width, texinfo.Height, 0, pixfmt, GL_UNSIGNED_BYTE, nullptr);
+			// [K2NX-FIX] honour the horizontal sub-rect offset rc.left
+			unsigned char *row0 = (unsigned char*)Bitmap->GetScanLine(rc.top) + (unsigned int)rc.left * pixsize;
 			unsigned char *pix = nullptr;
 			if (GL_CHECK_unpack_subimage) {
-				pix = (unsigned char*)Bitmap->GetScanLine(rc.top);
+				pix = row0;
 				glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / pixsize);
 			} else {
 				pix = new unsigned char [texinfo.Width * texinfo.Height * pixsize];
-				unsigned char* src = (unsigned char*)Bitmap->GetScanLine(rc.top);
+				unsigned char* src = row0;
 				unsigned char* dst = pix;
 				int dpitch = texinfo.Width * pixsize;
 				for (int y = 0; y < texinfo.Height; ++y) {
@@ -1345,8 +1372,10 @@ public:
 
 		vtx.vtx.resize(6 * 2); GLfloat* pt = &vtx.vtx.front();
 		GLfloat sminu, smaxu, sminv, smaxv;
-		sminu = (GLfloat)0;
-		smaxu = (GLfloat)w / texinfo->Width;
+		// [K2NX-FIX] the texture holds the full row (x 0..Width); the drawn
+		// sub-rect rc must map to [rc.left/Width, rc.right/Width]
+		sminu = (GLfloat)rc.left / texinfo->Width;
+		smaxu = (GLfloat)rc.right / texinfo->Width;
 		sminv = (GLfloat)0;
 		smaxv = (GLfloat)h / texinfo->Height;
 
@@ -3966,13 +3995,13 @@ public:
 
 			// pass to OperateTriangles
 			tTVPPointD pttar[6] = {
-				dstpt[0], // вСио
-				dstpt[1], // срио
-				dstpt[2], // вСоб
+				dstpt[0], // О©╫О©╫О©╫О©╫
+				dstpt[1], // О©╫О©╫О©╫О©╫
+				dstpt[2], // О©╫О©╫О©╫О©╫
 
-				dstpt[1], // срио
-				dstpt[2], // вСоб
-				dstpt[3], // сроб
+				dstpt[1], // О©╫О©╫О©╫О©╫
+				dstpt[2], // О©╫О©╫О©╫О©╫
+				dstpt[3], // О©╫О©╫О©╫О©╫
 			}, pttex[6] = {
 				srcpt[0],
 				srcpt[1],
