@@ -7,20 +7,14 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitarm:20260610
+    container: devkitpro/devkita64:20260610
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install devkitPro packages
-        run: |
-          # pkg.devkitpro.org returns 403 to GitHub Actions IPs; use a mirror
-          sed 's|https://pkg.devkitpro.org|https://wii.leseratte10.de/devkitpro|g' \
-            /opt/devkitpro/pacman/etc/pacman.conf > /tmp/pacman.conf
-          dkp-pacman --config /tmp/pacman.conf -Sy --noconfirm
-          dkp-pacman --config /tmp/pacman.conf -S --needed --noconfirm \
-            switch-dev switch-portlibs cmake ninja python3 git wget pkg-config \
-            bison flex autoconf automake libtool nasm yasm xz unzip
+      # devkitpro/devkita64 image already ships switch-dev,
+      # switch-portlibs and devkitARM preinstalled; pkg.devkitpro.org
+      # blocks cloud IPs, so do NOT run dkp-pacman against the network.
 
       - name: Cache portlibs
         uses: actions/cache@v4
