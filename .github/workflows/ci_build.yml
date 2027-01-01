@@ -14,10 +14,13 @@ jobs:
 
       - name: Install devkitPro packages
         run: |
-          dkp-pacman -Sy --noconfirm
-          dkp-pacman -S --needed --noconfirm switch-dev switch-portlibs \
-            cmake ninja python3 git wget pkg-config bison flex \
-            autoconf automake libtool nasm yasm xz unzip
+          # pkg.devkitpro.org returns 403 to GitHub Actions IPs; use a mirror
+          sed 's|https://pkg.devkitpro.org|https://wii.leseratte10.de/devkitpro|g' \
+            /opt/devkitpro/pacman/etc/pacman.conf > /tmp/pacman.conf
+          dkp-pacman --config /tmp/pacman.conf -Sy --noconfirm
+          dkp-pacman --config /tmp/pacman.conf -S --needed --noconfirm \
+            switch-dev switch-portlibs cmake ninja python3 git wget pkg-config \
+            bison flex autoconf automake libtool nasm yasm xz unzip
 
       - name: Cache portlibs
         uses: actions/cache@v4
