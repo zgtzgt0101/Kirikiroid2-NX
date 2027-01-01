@@ -1,0 +1,59 @@
+name: build-nx
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install devkitPro packages
+        run: |
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --needed --noconfirm switch-dev switch-portlibs \
+            cmake ninja python3 git wget pkg-config bison flex \
+            autoconf automake libtool nasm yasm xz unzip
+
+      - name: Cache portlibs
+        uses: actions/cache@v4
+        with:
+          path: ~/k2s-portlibs
+          key: k2s-portlibs-v1-${{ hashFiles('platforms/switch/tools/portlibs/*.sh') }}
+
+      - name: Build custom portlibs
+        run: |
+          set -e
+          mkdir -p ~/k2s-portlibs
+          cd platforms/switch/tools/portlibs
+          [ -f env.sh ] && bash env.sh || true
+          for s in build_libiconv.sh build_jxrlib.sh build_libbpg.sh \
+                   build_blend2d.sh build_unrar.sh build_ffmpeg.sh build_opencv.sh; do
+            echo "===== building $s ====="
+            bash "$s"
+          done
+
+      - name: Configure
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=/opt/devkitpro/devkitARM
+          export PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH
+          /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-cmake \
+            -S platforms/switch -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+      - name: Build
+        run: ninja -j4 -C build -k 0
+
+      - name: Upload nro
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kirikiroid2-NX
+          path: |
+            build/**/*.nro
+            build/*.nro
+          if-no-files-found: warn
