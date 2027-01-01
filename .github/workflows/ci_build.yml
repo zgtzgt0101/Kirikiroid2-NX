@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ghcr.io/devkitpro/devkitarm:latest
+    container: devkitpro/devkitarm:20260610
     steps:
       - name: Checkout
         uses: actions/checkout@v4
