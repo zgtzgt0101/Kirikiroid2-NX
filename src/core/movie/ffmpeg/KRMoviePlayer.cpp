@@ -24,7 +24,113 @@ TVPMoviePlayer::TVPMoviePlayer()
 TVPMoviePlayer::~TVPMoviePlayer()
 {
 	delete m_pPlayer;
+	// [K2S P1] m_pPlayer deletion above joins all player threads; only then is it
+	// safe to free buffers returned to the frame buffer pools.
+	ClearFrameBufferPools();
 	if (img_convert_ctx) sws_freeContext(img_convert_ctx), img_convert_ctx = nullptr;
+}
+
+// ================= [K2S P1] frame buffer pool =================
+// RGBA buffers (layer mode). Only a buffer allocated for the exact same
+// (width,height) may be reused; entries for other resolutions are freed here.
+uint8_t *TVPMoviePlayer::AcquireRGBAFrameBuffer(int width, int height)
+{
+	if (width <= 0 || height <= 0) return nullptr;
+	const size_t bytes = (size_t)width * (size_t)height * 4;
+	std::lock_guard<std::mutex> lk(m_mtxBufferPool);
+	for (size_t i = 0; i < m_freeRGBA.size(); ) {
+		if (m_freeRGBA[i].width != width || m_freeRGBA[i].height != height) {
+			if (m_freeRGBA[i].data) TJSAlignedDealloc(m_freeRGBA[i].data);
+			m_freeRGBA.erase(m_freeRGBA.begin() + i);
+		} else {
+			++i;
+		}
+	}
+	if (!m_freeRGBA.empty()) {
+		uint8_t *p = m_freeRGBA.back().data;
+		m_freeRGBA.pop_back();
+		return p;
+	}
+	return (uint8_t*)TJSAlignedAlloc(bytes, 4);
+}
+
+void TVPMoviePlayer::ReleaseRGBAFrameBuffer(uint8_t *data, int width, int height)
+{
+	if (!data || width <= 0 || height <= 0) return;
+	std::lock_guard<std::mutex> lk(m_mtxBufferPool);
+	if (m_freeRGBA.size() < (size_t)MAX_BUFFER_COUNT) {
+		RGBAPoolEntry e;
+		e.data = data; e.width = width; e.height = height;
+		m_freeRGBA.push_back(e);
+	} else {
+		TJSAlignedDealloc(data);
+	}
+}
+
+// YUV420 plane sets (overlay mode). Same exact-size rule as RGBA.
+bool TVPMoviePlayer::AcquireYUVFrameBuffer(int width, int height, uint8_t *out[3])
+{
+	out[0] = out[1] = out[2] = nullptr;
+	if (width <= 0 || height <= 0) return false;
+	std::lock_guard<std::mutex> lk(m_mtxBufferPool);
+	for (size_t i = 0; i < m_freeYUV.size(); ) {
+		if (m_freeYUV[i].width != width || m_freeYUV[i].height != height) {
+			for (int p = 0; p < 3; ++p)
+				if (m_freeYUV[i].data[p]) TJSAlignedDealloc(m_freeYUV[i].data[p]);
+			m_freeYUV.erase(m_freeYUV.begin() + i);
+		} else {
+			++i;
+		}
+	}
+	if (!m_freeYUV.empty()) {
+		YUVPoolEntry e = m_freeYUV.back();
+		m_freeYUV.pop_back();
+		for (int p = 0; p < 3; ++p) out[p] = e.data[p];
+		return true;
+	}
+	const int yuvw[3] = { width, width / 2, width / 2 };
+	const int yuvh[3] = { height, height / 2, height / 2 };
+	uint8_t *buf[3] = { nullptr, nullptr, nullptr };
+	for (int i = 0; i < 3; ++i) {
+		const size_t bytes = (size_t)yuvw[i] * (size_t)yuvh[i];
+		buf[i] = (uint8_t*)TJSAlignedAlloc(bytes ? bytes : 1, 4);
+		if (!buf[i]) {
+			for (int j = 0; j < i; ++j)
+				if (buf[j]) TJSAlignedDealloc(buf[j]);
+			return false;
+		}
+	}
+	for (int p = 0; p < 3; ++p) out[p] = buf[p];
+	return true;
+}
+
+void TVPMoviePlayer::ReleaseYUVFrameBuffer(uint8_t *data[3], int width, int height)
+{
+	if (!data || (!data[0] && !data[1] && !data[2])) return;
+	if (width > 0 && height > 0) {
+		std::lock_guard<std::mutex> lk(m_mtxBufferPool);
+		if (m_freeYUV.size() < (size_t)MAX_BUFFER_COUNT) {
+			YUVPoolEntry e;
+			e.width = width; e.height = height;
+			for (int p = 0; p < 3; ++p) e.data[p] = data[p];
+			m_freeYUV.push_back(e);
+			return;
+		}
+	}
+	for (int p = 0; p < 3; ++p)
+		if (data[p]) TJSAlignedDealloc(data[p]);
+}
+
+void TVPMoviePlayer::ClearFrameBufferPools()
+{
+	std::lock_guard<std::mutex> lk(m_mtxBufferPool);
+	for (size_t i = 0; i < m_freeRGBA.size(); ++i)
+		if (m_freeRGBA[i].data) TJSAlignedDealloc(m_freeRGBA[i].data);
+	m_freeRGBA.clear();
+	for (size_t i = 0; i < m_freeYUV.size(); ++i)
+		for (int p = 0; p < 3; ++p)
+			if (m_freeYUV[i].data[p]) TJSAlignedDealloc(m_freeYUV[i].data[p]);
+	m_freeYUV.clear();
 }
 
 void TVPMoviePlayer::Release()
@@ -208,15 +314,17 @@ int TVPMoviePlayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 	if (m_usedPicture >= MAX_BUFFER_COUNT) return -1;
 
 	int width = pic.iWidth, height = pic.iHeight;
+	if (width <= 0 || height <= 0) return -1;
+	// [K2S P1] Reuse an exact-size YUV420 buffer set from this overlay's pool.
+	uint8_t *yuvdata[3] = { nullptr, nullptr, nullptr };
+	if (!AcquireYUVFrameBuffer(width, height, yuvdata)) return -1;
 	// YUV data passthrough
 	int yuvwidth[3] = { width, width / 2, width / 2 };
 	int yuvheight[3] = { height, height / 2, height / 2 };
-	uint8_t *yuvdata[3] = { nullptr };
-	for (int i = 0; i < sizeof(yuvdata) / sizeof(yuvdata[0]); ++i) {
+	for (int i = 0; i < 3; ++i) {
 		int size = yuvwidth[i] * yuvheight[i];
-		yuvdata[i] = (uint8_t*)TJSAlignedAlloc(size, 4);
 		if (yuvwidth[i] == pic.iLineSize[i]) {
-			memcpy(yuvdata[i], pic.data[i], size);
+			if (size) memcpy(yuvdata[i], pic.data[i], size);
 		} else {
 			uint8_t *d = yuvdata[i], *s = pic.data[i];
 			for (int y = 0; y < yuvheight[i]; ++y) {
@@ -262,6 +370,13 @@ void VideoPresentOverlay::ClearNode()
 void VideoPresentOverlay::PresentPicture(float dt)
 {
 	BitmapPicture pic;
+	// [K2S P1] Return the presented/skipped YUV frame to the exact-size pool.
+	auto releasePicYUV = [this, &pic]() {
+		if (pic.yuv[0] || pic.yuv[1] || pic.yuv[2]) {
+			ReleaseYUVFrameBuffer(pic.yuv, pic.width, pic.height);
+			pic.yuv[0] = pic.yuv[1] = pic.yuv[2] = nullptr;
+		}
+	};
 	if (!m_usedPicture) {
 		return;
 	} else {
@@ -277,7 +392,7 @@ void VideoPresentOverlay::PresentPicture(float dt)
 			}
 		}
 		do { // skip frame
-			pic.Clear();
+			releasePicYUV();
 			m_picture[m_curPicture].swap(pic);
 			m_curPicture = (m_curPicture + 1) & (MAX_BUFFER_COUNT - 1);
 			--m_usedPicture;
@@ -287,10 +402,12 @@ void VideoPresentOverlay::PresentPicture(float dt)
 	}
 	FrameMove();
 	if (!pic.rgba) {
+		releasePicYUV();
 		return;
 	}
 	if (!Visible) {
 		m_pRootNode->setVisible(false);
+		releasePicYUV();
 		return;
 	} else {
 		m_pRootNode->setVisible(true);
@@ -306,6 +423,7 @@ void VideoPresentOverlay::PresentPicture(float dt)
 		pic.data[1], pic.width / 2, pic.height / 2,
 		pic.data[2], pic.width / 2, pic.height / 2
 		);
+	releasePicYUV();
 	const tTVPRect & rc = GetBounds();
 	float scaleX = rc.get_width() / videoSize.width;
 	float scaleY = rc.get_height() / videoSize.height;

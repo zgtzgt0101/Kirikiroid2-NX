@@ -3,6 +3,7 @@
 #include "VideoPlayer.h"
 #include "krmovie.h"
 #include "ComplexRect.h"
+#include <vector>
 struct SwsContext;
 class iTVPSoundBuffer;
 class TVPYUVSprite;
@@ -125,6 +126,20 @@ protected:
 	bool		Visible = false;
 
 	BasePlayer *m_pPlayer = nullptr;
+
+	// [K2S P1] Per-overlay reusable frame buffers, keyed by exact (width,height).
+	// Buffers are never reused across different resolutions. The pools are cleared
+	// in ~TVPMoviePlayer() after m_pPlayer has been destroyed (all threads joined).
+	struct RGBAPoolEntry { uint8_t *data = nullptr; int width = 0; int height = 0; };
+	struct YUVPoolEntry { uint8_t *data[3] = { nullptr, nullptr, nullptr }; int width = 0; int height = 0; };
+	std::vector<RGBAPoolEntry> m_freeRGBA;
+	std::vector<YUVPoolEntry> m_freeYUV;
+	std::mutex m_mtxBufferPool;
+	uint8_t *AcquireRGBAFrameBuffer(int width, int height);
+	void ReleaseRGBAFrameBuffer(uint8_t *data, int width, int height);
+	bool AcquireYUVFrameBuffer(int width, int height, uint8_t *out[3]);
+	void ReleaseYUVFrameBuffer(uint8_t *data[3], int width, int height);
+	void ClearFrameBufferPools();
 
 	struct BitmapPicture {
 		ERenderFormat fmt;

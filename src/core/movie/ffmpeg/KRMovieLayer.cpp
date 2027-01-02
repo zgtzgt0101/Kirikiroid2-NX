@@ -32,7 +32,13 @@ tTVPBaseTexture* VideoPresentLayer::GetFrontBuffer()
 	FrameMove();
 	int n = m_nCurBmpBuff;
 	m_nCurBmpBuff = !m_nCurBmpBuff;
-	m_BmpBits[n]->Update(pic.data[0], pic.width * 4, 0, 0, pic.width, pic.height);
+	if (m_BmpBits[n] && pic.data[0]) {
+		m_BmpBits[n]->Update(pic.data[0], pic.width * 4, 0, 0, pic.width, pic.height);
+		// [K2S P1] The copy into the software texture above is synchronous; return the
+		// RGBA buffer to the exact-resolution pool instead of freeing/reallocating per frame.
+		ReleaseRGBAFrameBuffer(pic.data[0], pic.width, pic.height);
+		pic.data[0] = nullptr;
+	}
 	return m_BmpBits[n];
 }
 
@@ -81,16 +87,30 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 	if (m_usedPicture >= MAX_BUFFER_COUNT) return -1;
 
 	int width = pic.iWidth, height = pic.iHeight;
+	if (width <= 0 || height <= 0) return -1;
 
-	uint8_t *data = (uint8_t*)TJSAlignedAlloc(width * height * 4, 4);
+	// [K2S P1] Reuse an exact-size RGBA buffer from this overlay's pool instead of
+	// allocating/freeing a multi-MB block for every frame. AcquireRGBAFrameBuffer only
+	// returns an entry with exactly matching width/height; other sizes are freed.
+	uint8_t *data = AcquireRGBAFrameBuffer(width, height);
+	if (!data) return -1;
 	int datasize = width * 4;
 
 	img_convert_ctx = sws_getCachedContext(
 		img_convert_ctx, width, height, AV_PIX_FMT_YUV420P, width, height,
 		AV_PIX_FMT_RGBA, /*sws_flags*/SWS_FAST_BILINEAR, NULL, NULL, NULL);
-	assert(img_convert_ctx);
+	if (!img_convert_ctx) {
+		ReleaseRGBAFrameBuffer(data, width, height);
+		return -1;
+	}
 	int processed = sws_scale(img_convert_ctx, pic.data, pic.iLineSize, 0, pic.iHeight, &data, &datasize);
+	if (processed != height) {
+		// Do not enqueue a partially converted / failed frame.
+		ReleaseRGBAFrameBuffer(data, width, height);
+		return -1;
+	}
 
+	int remain;
 	{
 		std::lock_guard<std::mutex> lk(m_mtxPicture);
 		BitmapPicture &picbuf = m_picture[(m_curPicture + m_usedPicture) & (MAX_BUFFER_COUNT - 1)];
@@ -100,9 +120,10 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 		picbuf.data[0] = data;
 		picbuf.pts = pic.pts / DVD_TIME_BASE;
 		++m_usedPicture;
+		remain = MAX_BUFFER_COUNT - m_usedPicture;
 	}
 
-	return MAX_BUFFER_COUNT - m_usedPicture;
+	return remain;
 }
 
 void MoviePlayerLayer::BuildGraph(tTJSNI_VideoOverlay* callbackwin, IStream *stream, const tjs_char * streamname, const tjs_char *type, uint64_t size)
