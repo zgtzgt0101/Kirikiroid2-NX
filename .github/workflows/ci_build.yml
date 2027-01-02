@@ -23,7 +23,9 @@ jobs:
         run: |
           set -e
           WS=$GITHUB_WORKSPACE
-          V=$WS/src/vendor/cocos2d-x/current-3.11.1
+          # the repo's platforms/switch/cocos2dx/CMakeLists.txt expects the
+          # engine at vendor/cocos2d-x/current-3.11.1
+          V=$WS/vendor/cocos2d-x/current-3.11.1
           mkdir -p "$(dirname "$V")" "$WS/.cache"
           if [ ! -d "$V/.git" ]; then
             git clone -q --depth 1 --branch cocos2d-x-3.11.1 \
@@ -38,9 +40,6 @@ jobs:
           cd "$V"
           git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0001-switch-platform.patch"
           git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0002-external-tinyxml2-virtual-print.patch"
-          # the top-level CMakeLists does add_subdirectory(cocos2dx) next to platforms/switch
-          rm -rf "$WS/platforms/switch/cocos2dx"
-          ln -s "$V" "$WS/platforms/switch/cocos2dx"
 
       - name: Cache portlibs
         uses: actions/cache@v4
