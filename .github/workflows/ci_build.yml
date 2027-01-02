@@ -8,6 +8,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: devkitpro/devkita64:20260219
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout
         uses: actions/checkout@v4
