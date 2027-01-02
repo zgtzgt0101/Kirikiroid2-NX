@@ -41,6 +41,13 @@ jobs:
           git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0001-switch-platform.patch"
           git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0002-external-tinyxml2-virtual-print.patch"
 
+      - name: Fetch 7zip sources
+        run: |
+          set -e
+          export K2NX_WS=$GITHUB_WORKSPACE/..
+          (apt-get update -qq && apt-get install -y -qq 7zip) || true
+          bash platforms/switch/tools/fetch_lzma_sdk.sh
+
       - name: Cache portlibs
         uses: actions/cache@v4
         with:
