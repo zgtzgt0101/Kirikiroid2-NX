@@ -60,7 +60,13 @@ jobs:
           for s in build_libiconv.sh build_jxrlib.sh build_libbpg.sh \
                    build_blend2d.sh build_unrar.sh build_ffmpeg.sh build_opencv.sh; do
             echo "===== building $s ====="
-            bash "$(pwd)/$s"
+            ok=0
+            for attempt in 1 2 3; do
+              if bash "$(pwd)/$s"; then ok=1; break; fi
+              echo "===== retrying $s (attempt $attempt) ====="
+              sleep 5
+            done
+            [ "$ok" = 1 ] || { echo "FAILED: $s"; exit 1; }
           done
 
       - name: Prepare romfs assets
