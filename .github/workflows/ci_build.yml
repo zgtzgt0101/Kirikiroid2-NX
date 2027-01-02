@@ -19,6 +19,29 @@ jobs:
       # switch-portlibs and devkitARM preinstalled; pkg.devkitpro.org
       # blocks cloud IPs, so do NOT run dkp-pacman against the network.
 
+      - name: Fetch cocos2d-x
+        run: |
+          set -e
+          WS=$GITHUB_WORKSPACE
+          V=$WS/src/vendor/cocos2d-x/current-3.11.1
+          mkdir -p "$(dirname "$V")" "$WS/.cache"
+          if [ ! -d "$V/.git" ]; then
+            git clone -q --depth 1 --branch cocos2d-x-3.11.1 \
+              https://github.com/cocos2d/cocos2d-x.git "$V"
+          fi
+          [ -f "$WS/.cache/v3-deps-94.zip" ] || curl -fsSL -o "$WS/.cache/v3-deps-94.zip" \
+            https://github.com/cocos2d/cocos2d-x-3rd-party-libs-bin/archive/v3-deps-94.zip
+          T=$(mktemp -d)
+          unzip -q "$WS/.cache/v3-deps-94.zip" -d "$T"
+          cp -r "$T"/cocos2d-x-3rd-party-libs-bin-3-deps-94/. "$V/external/"
+          rm -rf "$T"
+          cd "$V"
+          git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0001-switch-platform.patch"
+          git apply --whitespace=nowarn "$WS/platforms/switch/cocos2dx/patches/0002-external-tinyxml2-virtual-print.patch"
+          # the top-level CMakeLists does add_subdirectory(cocos2dx) next to platforms/switch
+          rm -rf "$WS/platforms/switch/cocos2dx"
+          ln -s "$V" "$WS/platforms/switch/cocos2dx"
+
       - name: Cache portlibs
         uses: actions/cache@v4
         with:
