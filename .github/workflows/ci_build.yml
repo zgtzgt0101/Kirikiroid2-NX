@@ -63,6 +63,13 @@ jobs:
             bash "$(pwd)/$s"
           done
 
+      - name: Prepare romfs assets
+        run: |
+          set -e
+          export K2NX_WS=$GITHUB_WORKSPACE/..
+          python3 -m pip install --quiet pillow || true
+          bash platforms/switch/tools/extract_apk_assets.sh
+
       - name: Configure
         run: |
           export DEVKITPRO=/opt/devkitpro
