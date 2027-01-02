@@ -38,7 +38,7 @@ jobs:
           for s in build_libiconv.sh build_jxrlib.sh build_libbpg.sh \
                    build_blend2d.sh build_unrar.sh build_ffmpeg.sh build_opencv.sh; do
             echo "===== building $s ====="
-            bash "$s"
+            bash "$(pwd)/$s"
           done
 
       - name: Configure
