@@ -18,6 +18,22 @@
 #include "base/CCEventType.h"
 #include "Platform.h"
 #include "ConfigManager/IndividualConfigManager.h"
+
+// [K2S-diag] boot log helper defined in environ/switch/K2SBootLog.cpp
+extern "C" void K2SBootMark(const char *stage);
+static void K2S_texlog(const char *tag, unsigned int w, unsigned int h,
+                       unsigned int pitch, unsigned int pixsize,
+                       unsigned int fmt, unsigned int glerr,
+                       int rc_l, int rc_t, int rc_r, int rc_b) {
+    char buf[192];
+    if (rc_r >= 0)
+        snprintf(buf, sizeof(buf), "%s %ux%u pitch=%u pix=%u fmt=%u glerr=0x%x rc=(%d,%d,%d,%d)",
+                 tag, w, h, pitch, pixsize, fmt, glerr, rc_l, rc_t, rc_r, rc_b);
+    else
+        snprintf(buf, sizeof(buf), "%s %ux%u pitch=%u pix=%u fmt=%u glerr=0x%x",
+                 tag, w, h, pitch, pixsize, fmt, glerr);
+    K2SBootMark(buf);
+}
 #include "opencv2/opencv.hpp"
 #include <deque>
 #include <algorithm>
@@ -858,6 +874,12 @@ protected:
 		internalW = intw; internalH = inth;
 		_totalVMemSize += internalW * internalH * getPixelSize();
 		CHECK_GL_ERROR_DEBUG();
+		{
+			GLenum _e = glGetError();
+			if (_e != GL_NO_ERROR || pitch != intw * pixsize || intw >= 2048 || inth >= 2048)
+				K2S_texlog("texInit", intw, inth, pitch, pixsize,
+				           (unsigned)Format, (unsigned)_e, -1, -1, -1, -1);
+		}
 	}
 
 	void InternalUpdate(const void *pixel, int pitch, int x, int y, int w, int h) {
@@ -908,6 +930,12 @@ protected:
 			glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 		if (rearranged) delete[] src;
 		CHECK_GL_ERROR_DEBUG();
+		{
+			GLenum _e = glGetError();
+			if (_e != GL_NO_ERROR || pitch != w * (int)pixsize)
+				K2S_texlog("texUpdate", (unsigned)w, (unsigned)h, (unsigned)pitch, pixsize,
+				           (unsigned)Format, (unsigned)_e, x, y, x + w, y + h);
+		}
 	}
 
 	bool RestoreNormalSize();
@@ -1168,6 +1196,9 @@ public:
 		_glBindTexture2D(texinfo.Name);
 		texinfo.Width = pitch / pixsize;
 		texinfo.Height = rc.get_height();
+		K2S_texlog("splitUpload", (unsigned)rc.get_width(), (unsigned)rc.get_height(),
+		           pitch, pixsize, (unsigned)Format, 0,
+		           (int)rc.left, (int)rc.top, (int)rc.right, (int)rc.bottom);
 		if (texinfo.Width > GetMaxTextureWidth()) {
 			texinfo.Width = rc.get_width();
 			assert(texinfo.Width <= GetMaxTextureWidth());
