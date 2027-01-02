@@ -70,6 +70,19 @@ jobs:
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=/opt/devkitpro/devkitARM
           export PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH
+          export K2NX_WS=$GITHUB_WORKSPACE/..
+          C=$GITHUB_WORKSPACE/../.cache/src
+          mkdir -p "$C"
+          # ftp.gnu.org is unreachable from the runners; pre-fetch via mirrors
+          [ -f "$C/libiconv-1.17.tar.gz" ] || {
+            for u in \
+              https://mirrors.kernel.org/gnu/libiconv/libiconv-1.17.tar.gz \
+              https://mirror.ossplanet.net/gnu/libiconv/libiconv-1.17.tar.gz \
+              https://mirrors.ustc.edu.cn/gnu/libiconv/libiconv-1.17.tar.gz; do
+              curl -fsSL -o "$C/libiconv-1.17.tar.gz" "$u" && break
+            done
+          }
+          ls -la "$C/libiconv-1.17.tar.gz"
           which aarch64-none-elf-gcc || ls /opt/devkitpro
           mkdir -p ~/k2s-portlibs
           cd platforms/switch/tools/portlibs
