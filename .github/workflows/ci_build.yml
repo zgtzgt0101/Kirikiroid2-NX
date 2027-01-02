@@ -66,9 +66,26 @@ jobs:
       - name: Prepare romfs assets
         run: |
           set -e
-          export K2NX_WS=$GITHUB_WORKSPACE/..
-          python3 -m pip install --quiet pillow || true
-          bash platforms/switch/tools/extract_apk_assets.sh
+          # pip/Pillow for the icon (Arch python splits pip out)
+          curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py || true
+          python3 /tmp/get-pip.py --user --quiet || true
+          python3 -m pip install --user --quiet pillow || true
+          APK=$GITHUB_WORKSPACE/../.cache/apk/Kirikiroid2_1.3.9.apk
+          [ -f "$APK" ] || { mkdir -p "$(dirname "$APK")"; \
+            curl -fsSL -o "$APK" \
+            https://github.com/zeas2/Kirikiroid2/releases/download/1.3.9/Kirikiroid2_1.3.9.apk; }
+          OUT=$GITHUB_WORKSPACE/../build/romfs
+          rm -rf "$OUT" && mkdir -p "$OUT"
+          T=$(mktemp -d)
+          unzip -q "$APK" 'assets/*' -d "$T"
+          cp -r "$T"/assets/. "$OUT"/
+          rm -rf "$T"
+          T=$(mktemp -d)
+          unzip -q -j "$APK" 'res/drawable-xxhdpi-v4/ic_launcher.png' -d "$T"
+          python3 "$GITHUB_WORKSPACE/platforms/switch/make_icon.py" \
+            "$T/ic_launcher.png" "$GITHUB_WORKSPACE/../build/icon.jpg"
+          rm -rf "$T"
+          ls -la "$GITHUB_WORKSPACE/../build/"
 
       - name: Configure
         run: |
