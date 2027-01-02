@@ -98,6 +98,90 @@ void K2SRenderProfDump(bool print) {
 #define K2S_RENDER_PROF(method)
 #endif
 
+// ================= [K2S-V4] software renderer diagnostics =================
+// Only appends lines to sdmc:/switch/kirikiroid2/k2s_boot.txt via K2SBootMark;
+// deduplicated by signature (only anomalies / new signatures are logged).
+#ifdef __SWITCH__
+#include <stdarg.h>
+#include <unordered_set>
+extern "C" void K2SBootMark(const char *stage);
+static void K2SDiagFmt(const char *fmt, ...) {
+	char buf[256];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+	va_end(ap);
+	buf[sizeof(buf) - 1] = 0;
+	K2SBootMark(buf);
+}
+static bool K2SDiagOnce(uint64_t key) {
+	static std::unordered_set<uint64_t> seen;
+	if (seen.size() > 3000) return false;
+	return seen.insert(key).second;
+}
+static uint64_t K2SDiagKey(const char *tag, uint64_t a, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0) {
+	uint64_t h = 1469598103934665603ULL;
+	const unsigned char *p = (const unsigned char *)tag;
+	while (*p) { h = (h ^ *p++) * 1099511628211ULL; }
+	h = (h ^ a) * 1099511628211ULL;
+	h = (h ^ b) * 1099511628211ULL;
+	h = (h ^ c) * 1099511628211ULL;
+	h = (h ^ d) * 1099511628211ULL;
+	return h;
+}
+static void K2SDiagTex(const char *kind, unsigned int w, unsigned int h, int fmt, int pitch, int bpp, int opaque) {
+	uint64_t key = K2SDiagKey(kind, w, h, ((uint64_t)(uint32_t)fmt) | ((uint64_t)(uint32_t)pitch << 8), (uint64_t)(uint32_t)opaque);
+	if (!K2SDiagOnce(key)) return;
+	int tight = (int)w * bpp;
+	K2SDiagFmt("KV4 tex %s %ux%u fmt=%d bpp=%d pitch=%d tight=%d %s opaque=%d",
+		kind, w, h, fmt, bpp, pitch, tight,
+		(pitch > 0 && pitch != tight) ? "PITCHMISMATCH" : "ok", opaque);
+}
+static void K2SDiagOperRect(iTVPRenderMethod *method, iTVPTexture2D *tar, const tTVPRect &rctar,
+	iTVPTexture2D *src, const tTVPRect &rcsrc, int sw, int sh, int dw, int dh)
+{
+	if (rcsrc.left < 0 || rcsrc.top < 0 || rcsrc.right > (int)src->GetWidth() || rcsrc.bottom > (int)src->GetHeight()) {
+		uint64_t k = K2SDiagKey("srcOOB",
+			(uint64_t)(uint32_t)sw | ((uint64_t)(uint32_t)sh << 16),
+			(uint64_t)(uint32_t)src->GetWidth() | ((uint64_t)(uint32_t)src->GetHeight() << 16),
+			(uint64_t)(uint32_t)rcsrc.left | ((uint64_t)(uint32_t)rcsrc.top << 16),
+			(uint64_t)(uint32_t)rcsrc.right | ((uint64_t)(uint32_t)rcsrc.bottom << 16));
+		if (K2SDiagOnce(k))
+			K2SDiagFmt("KV4 srcOOB m=%s src=%ux%u rcsrc=(%d,%d,%d,%d)", method->GetName().c_str(),
+				(unsigned)src->GetWidth(), (unsigned)src->GetHeight(),
+				(int)rcsrc.left, (int)rcsrc.top, (int)rcsrc.right, (int)rcsrc.bottom);
+	}
+	if (rctar.left < 0 || rctar.top < 0 || rctar.right > (int)tar->GetWidth() || rctar.bottom > (int)tar->GetHeight()) {
+		uint64_t k = K2SDiagKey("dstOOB",
+			(uint64_t)(uint32_t)dw | ((uint64_t)(uint32_t)dh << 16),
+			(uint64_t)(uint32_t)tar->GetWidth() | ((uint64_t)(uint32_t)tar->GetHeight() << 16),
+			(uint64_t)(uint32_t)rctar.left | ((uint64_t)(uint32_t)rctar.top << 16),
+			(uint64_t)(uint32_t)rctar.right | ((uint64_t)(uint32_t)rctar.bottom << 16));
+		if (K2SDiagOnce(k))
+			K2SDiagFmt("KV4 dstOOB m=%s tar=%ux%u rctar=(%d,%d,%d,%d)", method->GetName().c_str(),
+				(unsigned)tar->GetWidth(), (unsigned)tar->GetHeight(),
+				(int)rctar.left, (int)rctar.top, (int)rctar.right, (int)rctar.bottom);
+	}
+	if (sw > 0 && sh > 0 && (sw != dw || sh != dh)) {
+		uint64_t k = K2SDiagKey("scale",
+			(uint64_t)(uint32_t)sw | ((uint64_t)(uint32_t)sh << 16),
+			(uint64_t)(uint32_t)dw | ((uint64_t)(uint32_t)dh << 16),
+			(uint64_t)method->GetName().size(),
+			(uint64_t)(uint32_t)src->GetWidth() | ((uint64_t)(uint32_t)src->GetHeight() << 16));
+		if (K2SDiagOnce(k))
+			K2SDiagFmt("KV4 scale m=%s %dx%d -> %dx%d src=%ux%u dst=%ux%u",
+				method->GetName().c_str(), sw, sh, dw, dh,
+				(unsigned)src->GetWidth(), (unsigned)src->GetHeight(),
+				(unsigned)tar->GetWidth(), (unsigned)tar->GetHeight());
+	}
+}
+#else
+static inline void K2SDiagFmt(const char *, ...) {}
+static inline bool K2SDiagOnce(uint64_t) { return false; }
+static inline void K2SDiagTex(const char *, unsigned int, unsigned int, int, int, int, int) {}
+static inline void K2SDiagOperRect(iTVPRenderMethod *, iTVPTexture2D *, const tTVPRect &, iTVPTexture2D *, const tTVPRect &, int, int, int, int) {}
+#endif
+
 //---------------------------------------------------------------------------
 static void * TVPAllocBitmapBits(tjs_uint size, tjs_uint width, tjs_uint height)
 {
@@ -389,6 +473,15 @@ public:
 	virtual tjs_int GetPitch() const { return Pitch; }
 
 	virtual cocos2d::Texture2D* GetAdapterTexture(cocos2d::Texture2D* origTex) override {
+		{
+			static int _lw = -1, _lh = -1, _lp = -1, _lf = -1;
+			if ((int)Width != _lw || (int)Height != _lh || Pitch != _lp || (int)Format != _lf) {
+				_lw = (int)Width; _lh = (int)Height; _lp = Pitch; _lf = (int)Format;
+				K2SDiagFmt("KV4 adapter W=%u H=%u Pitch=%d PitchDiv4=%d WidthMul4=%u fmt=%d %s",
+					(unsigned)Width, (unsigned)Height, Pitch, Pitch / 4, (unsigned)Width * 4, (int)Format,
+					(Pitch == (int)Width * 4) ? "PITCH=4W" : "PITCH_NOT_4W");
+			}
+		}
 		if (!origTex || origTex->getPixelsWide() != Width || origTex->getPixelsHigh() != Height) {
 			origTex = new cocos2d::Texture2D;
 			origTex->autorelease();
@@ -2675,8 +2768,13 @@ public:
 #ifdef __SWITCH__
 		// [K2S] OpenCV can't detect the core count on Switch (no /proc, no sysconf) and ran
 		// resize/warpAffine single-threaded; apps get cores 0-2.
-		cv::setNumThreads(3);
-		printf("[K2S] OpenCV threads: %d\n", cv::getNumThreads());
+		{
+			int _k2sThr0 = cv::getNumThreads();
+			cv::setNumThreads(3);
+			int _k2sThr1 = cv::getNumThreads();
+			printf("[K2S] OpenCV threads: %d\n", cv::getNumThreads());
+			K2SDiagFmt("KV4 renderer=software cvThreads before=%d after=%d %s", _k2sThr0, _k2sThr1, _k2sThr1 > 1 ? "OK" : "STILL1");
+		}
 #endif
 		std::string compTexMethod = IndividualConfigManager::GetInstance()->GetValue<std::string>("software_compress_tex", "none");
 		if (compTexMethod == "halfline") _createStaticTexture2D = tTVPSoftwareTexture2D_half::Create;
@@ -2720,13 +2818,17 @@ public:
 		TVPTextureFormat::e format = TVPTextureFormat::RGBA, int flags = 0) override
 	{
 		if (pixel) { // create static pixel reference texture
+			K2SDiagTex("static-ref", w, h, (int)format, pitch, ((int)format) == 1 ? 1 : (((int)format) == 3 ? 3 : 4), -1);
 			return /*_createStaticTexture2D*/tTVPSoftwareTexture2D::Create(nullptr, pixel, pitch, w, h, format);
 		} else {
+			K2SDiagTex("mutable-alloc", w, h, (int)format, 0, ((int)format) == 1 ? 1 : (((int)format) == 3 ? 3 : 4), -1);
 			return new tTVPSoftwareTexture2D(pixel, pitch, w, h, format);
 		}
 	}
 
 	virtual iTVPTexture2D* CreateTexture2D(tTVPBitmap* bmp) override {
+		K2SDiagTex(bmp->GetHeight() <= 16 ? "bitmap-small" : "bitmap-static", bmp->GetWidth(), bmp->GetHeight(),
+			bmp->GetBPP() == 8 ? 1 : 4, bmp->GetPitch(), bmp->GetBPP() == 8 ? 1 : 4, bmp->IsOpaque ? 1 : 0);
 		if (bmp->GetHeight() <= 16) {
 			return tTVPSoftwareTexture2D::CreateFromBitmap(bmp);
 		} else {
@@ -2787,6 +2889,7 @@ public:
 		iTVPTexture2D *src, tTVPRect rcsrc) {
 		int sw = rcsrc.get_width(), sh = rcsrc.get_height(),
 			dw = rctar.get_width(), dh = rctar.get_height();
+		K2SDiagOperRect(method, tar, rctar, src, rcsrc, sw, sh, dw, dh);
 		if (dw == 0 || dh == 0 || sw == 0 || sh == 0) return;
 		if (sw > 0 && sh > 0 && (sw != dw || sh != dh)) {
 			tTVPRect cr(0, 0, tar->GetWidth(), tar->GetHeight());
@@ -2861,6 +2964,19 @@ public:
 		iTVPTexture2D *tar, iTVPTexture2D *reftar, const tTVPRect& rctar,
 		const tRenderTexRectArray &textures) {
 		K2S_RENDER_PROF(method);
+		{
+			if (rctar.left < 0 || rctar.top < 0 || rctar.right > (int)tar->GetWidth() || rctar.bottom > (int)tar->GetHeight()) {
+				uint64_t k = K2SDiagKey("dstOOB-m",
+					(uint64_t)(uint32_t)rctar.left | ((uint64_t)(uint32_t)rctar.top << 16),
+					(uint64_t)(uint32_t)rctar.right | ((uint64_t)(uint32_t)rctar.bottom << 16),
+					(uint64_t)tar->GetWidth() | ((uint64_t)tar->GetHeight() << 16),
+					(uint64_t)textures.size());
+				if (K2SDiagOnce(k))
+					K2SDiagFmt("KV4 dstOOB-m m=%s tar=%ux%u rctar=(%d,%d,%d,%d) ntex=%u",
+						method->GetName().c_str(), (unsigned)tar->GetWidth(), (unsigned)tar->GetHeight(),
+						(int)rctar.left, (int)rctar.top, (int)rctar.right, (int)rctar.bottom, (unsigned)textures.size());
+			}
+		}
 #ifdef _DEBUG
 		static bool check = false;
 		cv::Mat _src[3], _tar;
