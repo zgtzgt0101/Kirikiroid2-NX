@@ -27,7 +27,7 @@ jobs:
           set -e
           mkdir -p ~/k2s-portlibs
           cd platforms/switch/tools/portlibs
-          [ -f env.sh ] && bash env.sh || true
+          source env.sh
           for s in build_libiconv.sh build_jxrlib.sh build_libbpg.sh \
                    build_blend2d.sh build_unrar.sh build_ffmpeg.sh build_opencv.sh; do
             echo "===== building $s ====="
