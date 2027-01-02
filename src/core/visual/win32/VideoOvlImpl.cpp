@@ -28,6 +28,11 @@
 #include "Application.h"
 #include "combase.h"
 
+#ifdef __SWITCH__
+extern "C" void K2SDiagState(const char *where);
+extern "C" void K2SDiagLog(const char *fmt, ...);
+#endif
+
 extern void GetVideoOverlayObject(
 	tTJSNI_VideoOverlay* callbackwin, struct IStream *stream, const tjs_char * streamname,
 	const tjs_char *type, uint64_t size, class iTVPVideoOverlay **out);
@@ -136,6 +141,10 @@ void tTJSNI_VideoOverlay::Open(const ttstr &_name)
 	// first, close
 	Close();
 
+#ifdef __SWITCH__
+	K2SDiagState("ovl-open-pre");
+	K2SDiagLog("KV5 ovl open begin mode=%d", (int)Mode);
+#endif
 
 	// check window
 	if(!Window) TVPThrowExceptionMessage(TVPWindowAlreadyMissing);
@@ -230,6 +239,10 @@ void tTJSNI_VideoOverlay::Open(const ttstr &_name)
 	{
 		if(istream) istream->Release();
 		Close();
+#ifdef __SWITCH__
+		K2SDiagLog("KV5 ovl open FAIL mode=%d", (int)Mode);
+		K2SDiagState("ovl-open-fail");
+#endif
 		throw;
 	}
 	if(istream) istream->Release();
@@ -240,12 +253,23 @@ void tTJSNI_VideoOverlay::Open(const ttstr &_name)
 	CachedPlayingFile = _name;
 	CachedOverlayMode = Mode;
 	if (Loop) VideoOverlay->SetLoopSegement(0, -1);
+#ifdef __SWITCH__
+	K2SDiagLog("KV5 ovl open end mode=%d", (int)Mode);
+	K2SDiagState("ovl-open-post");
+#endif
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Close()
 {
 	// close
 	// release VideoOverlay object
+#ifdef __SWITCH__
+	bool k2sHadOverlay = (VideoOverlay != NULL);
+	if (k2sHadOverlay) {
+		K2SDiagLog("KV5 ovl close begin mode=%d", (int)Mode);
+		K2SDiagState("ovl-close-pre");
+	}
+#endif
 	if(VideoOverlay)
 	{
 		// [K2S P0] Release the overlay instead of parking it in CachedOverlay.
@@ -276,6 +300,12 @@ void tTJSNI_VideoOverlay::Close()
 
 	Bitmap[0] = Bitmap[1] = NULL;
 	BmpBits[0] = BmpBits[1] = NULL;
+#ifdef __SWITCH__
+	if (k2sHadOverlay) {
+		K2SDiagLog("KV5 ovl close end mode=%d released=1", (int)Mode);
+		K2SDiagState("ovl-close-post");
+	}
+#endif
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Shutdown()
@@ -288,6 +318,9 @@ void tTJSNI_VideoOverlay::Shutdown()
 	try
 	{
 		if (VideoOverlay) {
+#ifdef __SWITCH__
+			K2SDiagState("ovl-shutdown-pre");
+#endif
 			// [K2S P0] Same as Close(): release the paused overlay and its threads/buffers
 			// instead of retaining it in CachedOverlay.
 			iTVPVideoOverlay *old = VideoOverlay;
@@ -299,10 +332,18 @@ void tTJSNI_VideoOverlay::Shutdown()
 			old->SetVisible(false);
 			old->Pause();
 			old->Release();
+			// [K2S V5 review fix] Clear again AFTER Release()/join: the player thread may have
+			// posted WM_GRAPHNOTIFY (Ended) during the join; clearing before Release() left
+			// such messages queued against this overlay.
+			ClearWndProcMessages();
+#ifdef __SWITCH__
+			K2SDiagState("ovl-shutdown-post");
+#endif
 		}
 	}
 	catch(...)
 	{
+		ClearWndProcMessages();
 		CanDeliverEvents = c;
 		throw;
 	}
@@ -322,7 +363,13 @@ void tTJSNI_VideoOverlay::Play()
 	// start playing
 	if(VideoOverlay)
 	{
+#ifdef __SWITCH__
+		K2SDiagState("ovl-play-pre");
+#endif
 		VideoOverlay->Play();
+#ifdef __SWITCH__
+		K2SDiagState("ovl-play-post");
+#endif
 		ClearWndProcMessages();
 		if( Mode != vomMFEVR ) SetStatus(ssPlay);
 	}

@@ -34,6 +34,10 @@
 
 USING_NS_CC;
 
+#ifdef __SWITCH__
+extern "C" void K2SDiagState(const char *where);
+#endif
+
 enum SCENE_ORDER {
 	GAME_SCENE_ORDER,
 	GAME_CONSOLE_ORDER,
@@ -906,6 +910,13 @@ public:
 
 	virtual void UpdateDrawBuffer(iTVPTexture2D *tex) {
 		if (!tex) return;
+#ifdef __SWITCH__
+		// [K2S V5] periodic thread/memory snapshot (~every 120 frames) to bracket scene switches
+		{
+			static unsigned k2sTick = 0;
+			if ((++k2sTick % 120) == 0) K2SDiagState("tick");
+		}
+#endif
 //		iTVPRenderManager *mgr = TVPGetRenderManager();
 // 		if (!mgr->IsSoftware()) {
 // 			static iTVPRenderMethod *method = TVPGetRenderManager()->GetRenderMethod("CopyOpaqueImage");

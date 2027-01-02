@@ -1,4 +1,5 @@
 #include <thread>
+#include <atomic>
 extern "C" {
 #include "libswscale/swscale.h"
 }
@@ -14,16 +15,26 @@ extern "C" {
 
 extern std::thread::id TVPMainThreadID;
 
+#ifdef __SWITCH__
+extern "C" void K2SDiagLog(const char *fmt, ...);
+#endif
+
+// [K2S V5] live overlay player objects (diagnostics only)
+static std::atomic<int> g_k2sMoviePlayersAlive(0);
+extern "C" int K2SMoviePlayerAliveCount() { return g_k2sMoviePlayersAlive.load(std::memory_order_relaxed); }
+
 NS_KRMOVIE_BEGIN
 
 TVPMoviePlayer::TVPMoviePlayer()
 {
 	m_pPlayer = new BasePlayer(this);
+	g_k2sMoviePlayersAlive.fetch_add(1, std::memory_order_relaxed);
 }
 
 TVPMoviePlayer::~TVPMoviePlayer()
 {
 	delete m_pPlayer;
+	g_k2sMoviePlayersAlive.fetch_sub(1, std::memory_order_relaxed);
 	// [K2S P1] m_pPlayer deletion above joins all player threads; only then is it
 	// safe to free buffers returned to the frame buffer pools.
 	ClearFrameBufferPools();
@@ -31,6 +42,11 @@ TVPMoviePlayer::~TVPMoviePlayer()
 }
 
 // ================= [K2S P1] frame buffer pool =================
+// Free-list cap (in addition to the up-to-MAX_BUFFER_COUNT frames in m_picture):
+// keep a couple of frames for immediate reuse without raising the paused-overlay
+// memory floor too much.
+static const size_t K2S_POOL_MAX_FREE = 2;
+
 // RGBA buffers (layer mode). Only a buffer allocated for the exact same
 // (width,height) may be reused; entries for other resolutions are freed here.
 uint8_t *TVPMoviePlayer::AcquireRGBAFrameBuffer(int width, int height)
@@ -51,20 +67,30 @@ uint8_t *TVPMoviePlayer::AcquireRGBAFrameBuffer(int width, int height)
 		m_freeRGBA.pop_back();
 		return p;
 	}
-	return (uint8_t*)TJSAlignedAlloc(bytes, 4);
+	// TJSAlignedAlloc uses throwing new; a decode-thread std::bad_alloc would
+	// otherwise escape to std::terminate (no TJS boundary on the player thread).
+	try {
+		return (uint8_t*)TJSAlignedAlloc(bytes, 4);
+	} catch (...) {
+		return nullptr;
+	}
 }
 
 void TVPMoviePlayer::ReleaseRGBAFrameBuffer(uint8_t *data, int width, int height)
 {
 	if (!data || width <= 0 || height <= 0) return;
 	std::lock_guard<std::mutex> lk(m_mtxBufferPool);
-	if (m_freeRGBA.size() < (size_t)MAX_BUFFER_COUNT) {
-		RGBAPoolEntry e;
-		e.data = data; e.width = width; e.height = height;
-		m_freeRGBA.push_back(e);
-	} else {
-		TJSAlignedDealloc(data);
+	if (m_freeRGBA.size() < K2S_POOL_MAX_FREE) {
+		try {
+			RGBAPoolEntry e;
+			e.data = data; e.width = width; e.height = height;
+			m_freeRGBA.push_back(e);
+			return;
+		} catch (...) {
+			// fall through and free the buffer
+		}
 	}
+	TJSAlignedDealloc(data);
 }
 
 // YUV420 plane sets (overlay mode). Same exact-size rule as RGBA.
@@ -93,7 +119,11 @@ bool TVPMoviePlayer::AcquireYUVFrameBuffer(int width, int height, uint8_t *out[3
 	uint8_t *buf[3] = { nullptr, nullptr, nullptr };
 	for (int i = 0; i < 3; ++i) {
 		const size_t bytes = (size_t)yuvw[i] * (size_t)yuvh[i];
-		buf[i] = (uint8_t*)TJSAlignedAlloc(bytes ? bytes : 1, 4);
+		try {
+			buf[i] = (uint8_t*)TJSAlignedAlloc(bytes ? bytes : 1, 4);
+		} catch (...) {
+			buf[i] = nullptr;
+		}
 		if (!buf[i]) {
 			for (int j = 0; j < i; ++j)
 				if (buf[j]) TJSAlignedDealloc(buf[j]);
@@ -109,12 +139,16 @@ void TVPMoviePlayer::ReleaseYUVFrameBuffer(uint8_t *data[3], int width, int heig
 	if (!data || (!data[0] && !data[1] && !data[2])) return;
 	if (width > 0 && height > 0) {
 		std::lock_guard<std::mutex> lk(m_mtxBufferPool);
-		if (m_freeYUV.size() < (size_t)MAX_BUFFER_COUNT) {
-			YUVPoolEntry e;
-			e.width = width; e.height = height;
-			for (int p = 0; p < 3; ++p) e.data[p] = data[p];
-			m_freeYUV.push_back(e);
-			return;
+		if (m_freeYUV.size() < K2S_POOL_MAX_FREE) {
+			try {
+				YUVPoolEntry e;
+				e.width = width; e.height = height;
+				for (int p = 0; p < 3; ++p) e.data[p] = data[p];
+				m_freeYUV.push_back(e);
+				return;
+			} catch (...) {
+				// fall through and free the planes
+			}
 		}
 	}
 	for (int p = 0; p < 3; ++p)
@@ -315,9 +349,21 @@ int TVPMoviePlayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 
 	int width = pic.iWidth, height = pic.iHeight;
 	if (width <= 0 || height <= 0) return -1;
+#ifdef __SWITCH__
+	if (width != m_diagLastW || height != m_diagLastH) {
+		K2SDiagLog("KV5 vid decode out mode=overlay W=%d H=%d fmt=%d lines=%d/%d/%d",
+			width, height, (int)pic.format, pic.iLineSize[0], pic.iLineSize[1], pic.iLineSize[2]);
+		m_diagLastW = width; m_diagLastH = height;
+	}
+#endif
 	// [K2S P1] Reuse an exact-size YUV420 buffer set from this overlay's pool.
 	uint8_t *yuvdata[3] = { nullptr, nullptr, nullptr };
-	if (!AcquireYUVFrameBuffer(width, height, yuvdata)) return -1;
+	if (!AcquireYUVFrameBuffer(width, height, yuvdata)) {
+#ifdef __SWITCH__
+		K2SDiagLog("KV5 vid buffer FAIL mode=overlay W=%d H=%d", width, height);
+#endif
+		return -1;
+	}
 	// YUV data passthrough
 	int yuvwidth[3] = { width, width / 2, width / 2 };
 	int yuvheight[3] = { height, height / 2, height / 2 };

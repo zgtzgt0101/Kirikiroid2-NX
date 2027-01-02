@@ -27,6 +27,14 @@ extern "C" {
 #include "tjsHashSearch.h"
 #include "EventIntf.h"
 #include "lz4/lz4.h"
+#include <atomic>
+#include <chrono>
+
+// [K2S V5] software texture object create/release counters (diagnostics only)
+static std::atomic<unsigned> g_k2sSwTexCreated(0);
+static std::atomic<unsigned> g_k2sSwTexReleased(0);
+extern "C" unsigned K2SSwTexCreatedCount() { return g_k2sSwTexCreated.load(std::memory_order_relaxed); }
+extern "C" unsigned K2SSwTexReleasedCount() { return g_k2sSwTexReleased.load(std::memory_order_relaxed); }
 
 #ifdef _MSC_VER
 #pragma comment(lib,"opencv_ts300d.lib")
@@ -104,7 +112,7 @@ void K2SRenderProfDump(bool print) {
 #ifdef __SWITCH__
 #include <stdarg.h>
 #include <unordered_set>
-extern "C" void K2SBootMark(const char *stage);
+extern "C" void K2SDiagLog(const char *fmt, ...);
 static void K2SDiagFmt(const char *fmt, ...) {
 	char buf[256];
 	va_list ap;
@@ -112,7 +120,7 @@ static void K2SDiagFmt(const char *fmt, ...) {
 	vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
 	va_end(ap);
 	buf[sizeof(buf) - 1] = 0;
-	K2SBootMark(buf);
+	K2SDiagLog("%s", buf);
 }
 static bool K2SDiagOnce(uint64_t key) {
 	static std::unordered_set<uint64_t> seen;
@@ -129,6 +137,72 @@ static uint64_t K2SDiagKey(const char *tag, uint64_t a, uint64_t b = 0, uint64_t
 	h = (h ^ d) * 1099511628211ULL;
 	return h;
 }
+// ---- [K2S V5] adapter texture create/upload diagnostics ----
+static const char *K2SAdapterName(int kind) {
+	switch (kind) {
+	case 0: return "static";
+	case 1: return "compress";
+	case 2: return "half";
+	default: return "?";
+	}
+}
+static unsigned g_k2sAdapterCreateOk = 0, g_k2sAdapterCreateFail = 0;
+static void K2SDiagAdapterCreate(int kind, unsigned w, unsigned h, int pitch, int fmt,
+	int uploadW, int uploadH, bool ok, long long us)
+{
+	if (ok) ++g_k2sAdapterCreateOk; else ++g_k2sAdapterCreateFail;
+	bool dimsOk = (uploadW == (int)w) && (kind == 2 ? uploadH == (int)((h + 1) / 2) : uploadH == (int)h);
+	bool pitchOk = (pitch == uploadW * 4);
+	K2SDiagLog("KV5 adapter create %s W=%u H=%u Pitch=%d PitchDiv4=%d uploadW=%d uploadH=%d fmt=%d %s %s %s ok=%d us=%lld #ok=%u #fail=%u tex=%u/%u",
+		K2SAdapterName(kind), w, h, pitch, pitch / 4, uploadW, uploadH, fmt,
+		dimsOk ? "DIMS_OK" : "DIMS_MISMATCH", pitchOk ? "PITCH=4W" : "PITCH!=4W",
+		ok ? "CREATE_OK" : "CREATE_FAIL", ok ? 1 : 0, us,
+		g_k2sAdapterCreateOk, g_k2sAdapterCreateFail, K2SSwTexCreatedCount(), K2SSwTexReleasedCount());
+}
+
+struct K2SAdapterStat {
+	int kind;
+	unsigned updates;
+	unsigned long long totalUs;
+	long long maxUs;
+	unsigned slow;
+	unsigned fails;
+};
+static K2SAdapterStat g_k2sAdapterStats[3] = { {0,0,0,0,0,0}, {1,0,0,0,0,0}, {2,0,0,0,0,0} };
+
+static void K2SDiagAdapterUpload(int kind, unsigned w, unsigned h, int pitch, int fmt,
+	int uploadW, int uploadH, bool ok, long long us)
+{
+	if (kind < 0 || kind > 2) kind = 0;
+	K2SAdapterStat &st = g_k2sAdapterStats[kind];
+	++st.updates;
+	st.totalUs += (unsigned long long)us;
+	if (us > st.maxUs) st.maxUs = us;
+	bool dimsOk = (uploadW == (int)w) && (kind == 2 ? uploadH == (int)((h + 1) / 2) : uploadH == (int)h);
+	bool pitchOk = (pitch == uploadW * 4);
+	if (!ok) {
+		++st.fails;
+		if (st.fails <= 40)
+			K2SDiagLog("KV5 adapter upload FAIL %s W=%u H=%u Pitch=%d PitchDiv4=%d uploadW=%d uploadH=%d fmt=%d %s %s us=%lld #fail=%u",
+				K2SAdapterName(kind), w, h, pitch, pitch / 4, uploadW, uploadH, fmt,
+				dimsOk ? "DIMS_OK" : "DIMS_MISMATCH", pitchOk ? "PITCH=4W" : "PITCH!=4W", us, st.fails);
+		return;
+	}
+	if (us >= 6000 && st.slow < 80) {
+		++st.slow;
+		K2SDiagLog("KV5 adapter slow %s W=%u H=%u Pitch=%d PitchDiv4=%d uploadW=%d uploadH=%d fmt=%d %s %s us=%lld n=%u",
+			K2SAdapterName(kind), w, h, pitch, pitch / 4, uploadW, uploadH, fmt,
+			dimsOk ? "DIMS_OK" : "DIMS_MISMATCH", pitchOk ? "PITCH=4W" : "PITCH!=4W", us, st.updates);
+	}
+	if ((st.updates % 120) == 0) {
+		K2SDiagLog("KV5 adapter upload %s W=%u H=%u Pitch=%d PitchDiv4=%d uploadW=%d uploadH=%d fmt=%d %s %s avgUs=%llu maxUs=%lld n=%u fails=%u slow=%u tex=%u/%u",
+			K2SAdapterName(kind), w, h, pitch, pitch / 4, uploadW, uploadH, fmt,
+			dimsOk ? "DIMS_OK" : "DIMS_MISMATCH", pitchOk ? "PITCH=4W" : "PITCH!=4W",
+			st.totalUs / st.updates, st.maxUs, st.updates, st.fails, st.slow,
+			K2SSwTexCreatedCount(), K2SSwTexReleasedCount());
+	}
+}
+
 static void K2SDiagTex(const char *kind, unsigned int w, unsigned int h, int fmt, int pitch, int bpp, int opaque) {
 	uint64_t key = K2SDiagKey(kind, w, h, ((uint64_t)(uint32_t)fmt) | ((uint64_t)(uint32_t)pitch << 8), (uint64_t)(uint32_t)opaque);
 	if (!K2SDiagOnce(key)) return;
@@ -443,8 +517,10 @@ public:
 	tTVPSoftwareTexture2D_static(const void *pixel, int pitch, unsigned int w, unsigned int h, TVPTextureFormat::e format)
 		: iTVPSoftwareTexture2D(w, h), Format(format), BmpData((tjs_uint8*)pixel), Pitch(pitch)
 	{
+		g_k2sSwTexCreated.fetch_add(1, std::memory_order_relaxed);
 	}
 	virtual ~tTVPSoftwareTexture2D_static() {
+		g_k2sSwTexReleased.fetch_add(1, std::memory_order_relaxed);
 	}
 	virtual void Update(const void *pixel, TVPTextureFormat::e format, int pitch, const tTVPRect& rc) {
 		assert(rc.left == 0 && rc.top == 0 && Format == format);
@@ -485,11 +561,26 @@ public:
 		if (!origTex || origTex->getPixelsWide() != Width || origTex->getPixelsHigh() != Height) {
 			origTex = new cocos2d::Texture2D;
 			origTex->autorelease();
-			origTex->initWithData(BmpData, Pitch * Height,
+#ifdef __SWITCH__
+			auto k2sT0 = std::chrono::steady_clock::now();
+#endif
+			bool k2sOk = origTex->initWithData(BmpData, Pitch * Height,
 				CCPixelFormat::RGBA8888, Pitch / 4, Height,
 				cocos2d::Size::ZERO);
+#ifdef __SWITCH__
+			long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+			k2sOk = k2sOk && origTex->getPixelsWide() == Pitch / 4 && origTex->getPixelsHigh() == (int)Height;
+			K2SDiagAdapterCreate(0, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, Pitch / 4, (int)Height, k2sOk, k2sUs);
+#endif
 		} else {
-			origTex->updateWithData(BmpData, 0, 0, Pitch / 4, Height);
+#ifdef __SWITCH__
+			auto k2sT0 = std::chrono::steady_clock::now();
+#endif
+			bool k2sOk = origTex->updateWithData(BmpData, 0, 0, Pitch / 4, Height);
+#ifdef __SWITCH__
+			long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+			K2SDiagAdapterUpload(0, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, Pitch / 4, (int)Height, k2sOk, k2sUs);
+#endif
 		}
 		return origTex;
 	}
@@ -581,11 +672,26 @@ public:
 		if (!origTex || origTex->getPixelsWide() != Width || origTex->getPixelsHigh() != Height) {
 			origTex = new cocos2d::Texture2D;
 			origTex->autorelease();
-			origTex->initWithData(BmpData, Pitch * Height,
+#ifdef __SWITCH__
+			auto k2sT0 = std::chrono::steady_clock::now();
+#endif
+			bool k2sOk = origTex->initWithData(BmpData, Pitch * Height,
 				CCPixelFormat::RGBA8888, Width, Height,
 				cocos2d::Size::ZERO);
+#ifdef __SWITCH__
+			long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+			k2sOk = k2sOk && origTex->getPixelsWide() == (int)Width && origTex->getPixelsHigh() == (int)Height;
+			K2SDiagAdapterCreate(1, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, (int)Width, (int)Height, k2sOk, k2sUs);
+#endif
 		} else {
-			origTex->updateWithData(BmpData, 0, 0, Width, Height);
+#ifdef __SWITCH__
+			auto k2sT0 = std::chrono::steady_clock::now();
+#endif
+			bool k2sOk = origTex->updateWithData(BmpData, 0, 0, Width, Height);
+#ifdef __SWITCH__
+			long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+			K2SDiagAdapterUpload(1, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, (int)Width, (int)Height, k2sOk, k2sUs);
+#endif
 		}
 		return origTex;
 	}
@@ -657,18 +763,32 @@ public:
 	}
 
 	virtual cocos2d::Texture2D* GetAdapterTexture(cocos2d::Texture2D* origTex) override {
+		bool k2sAllOk = true;
+		bool k2sCreate = false;
+#ifdef __SWITCH__
+		auto k2sT0 = std::chrono::steady_clock::now();
+#endif
 		if (!origTex || origTex->getPixelsWide() != Width || origTex->getPixelsHigh() != _scanline.size()) {
 			origTex = new cocos2d::Texture2D;
 			origTex->autorelease();
-			origTex->initWithData(nullptr, Pitch * _scanline.size(),
+			k2sAllOk = origTex->initWithData(nullptr, Pitch * _scanline.size(),
 				CCPixelFormat::RGBA8888, Width, _scanline.size(),
 				cocos2d::Size::ZERO);
+			k2sCreate = true;
 		}
 		int y = 0;
 		for (const tjs_uint8* line : _scanline) {
-			origTex->updateWithData(line, 0, y, Width, 1);
+			bool ok = origTex->updateWithData(line, 0, y, Width, 1);
+			k2sAllOk = k2sAllOk && ok;
 			++y;
 		}
+#ifdef __SWITCH__
+		long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+		if (k2sCreate)
+			K2SDiagAdapterCreate(2, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, (int)Width, (int)_scanline.size(), k2sAllOk, k2sUs);
+		else
+			K2SDiagAdapterUpload(2, (unsigned)Width, (unsigned)Height, Pitch, (int)Format, (int)Width, (int)_scanline.size(), k2sAllOk, k2sUs);
+#endif
 		return origTex;
 	}
 

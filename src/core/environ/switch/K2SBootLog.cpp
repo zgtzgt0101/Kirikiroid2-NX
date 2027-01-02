@@ -6,7 +6,9 @@
 #include "tjsError.h"
 #include <switch.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <unistd.h>
+#include <mutex>
 #include <sys/stat.h>
 #include <exception>
 #include <typeinfo>
@@ -37,6 +39,60 @@ extern "C" void K2SBootMark(const char *stage)
         fprintf(f, "%s\n", stage);
         fclose(f);
     }
+}
+
+// ---- [K2S V5] runtime diagnostics: serialized appends from main/decode threads --------
+// K2SBootMark above stays raw/lock-free for boot, abort() and the crash handler.
+// All runtime V4/V5 diagnostics go through K2SBootMarkTS -> K2SDiagLog.
+static std::mutex s_k2sDiagMutex;
+
+extern "C" void K2SBootMarkTS(const char *stage)
+{
+    std::lock_guard<std::mutex> lk(s_k2sDiagMutex);
+    FILE *f = fopen(kBootLog, "a");
+    if (f) {
+        fprintf(f, "%s\n", stage);
+        fclose(f);
+    }
+}
+
+extern "C" void K2SDiagLog(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+    va_end(ap);
+    buf[sizeof(buf) - 1] = 0;
+    K2SBootMarkTS(buf);
+    // Mirror to stdout so the line also lands in k2s_log.txt, interleaved with the
+    // timestamped script/ffmpeg log (lets us correlate state changes with scenes).
+    printf("%s\n", buf);
+}
+
+// Counters exported by CThread / KRMoviePlayer / software renderer.
+extern "C" int K2SMoviePlayerAliveCount();
+extern "C" int K2SCThreadAliveCount();
+extern "C" unsigned K2SSwTexCreatedCount();
+extern "C" unsigned K2SSwTexReleasedCount();
+
+// [K2S V5] Thread + process memory snapshot. InfoType_FreeThreadCount is [11.0.0+];
+// rc is logged if unavailable. Used around movie/scene transitions and periodically.
+extern "C" void K2SDiagState(const char *where)
+{
+    u64 total = 0, used = 0, freeThreads = 0;
+    Result rMemTotal = svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    Result rMemUsed = svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    Result rFree = svcGetInfo(&freeThreads, (InfoType)24 /* FreeThreadCount */, CUR_PROCESS_HANDLE, 0);
+    char buf[384];
+    snprintf(buf, sizeof(buf),
+        "KV5 state %s freeThr=%lld(rc=0x%x) usedKB=%llu totalKB=%llu memrc=0x%x/0x%x players=%d cthreads=%d swtex=%u/%u",
+        where ? where : "?", (long long)(R_SUCCEEDED(rFree) ? freeThreads : -1), (unsigned)rFree,
+        (unsigned long long)(used / 1024), (unsigned long long)(total / 1024),
+        (unsigned)rMemUsed, (unsigned)rMemTotal,
+        K2SMoviePlayerAliveCount(), K2SCThreadAliveCount(),
+        K2SSwTexCreatedCount(), K2SSwTexReleasedCount());
+    K2SDiagLog("%s", buf);
 }
 
 static void onTerminate()

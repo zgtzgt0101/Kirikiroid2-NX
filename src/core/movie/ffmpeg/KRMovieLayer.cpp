@@ -3,11 +3,24 @@
 #include "LayerBitmapIntf.h"
 #include "Application.h"
 #include "VideoOvlImpl.h"
+#include <chrono>
 extern "C" {
 #include "libswscale/swscale.h"
 }
+#ifdef __SWITCH__
+extern "C" void K2SDiagLog(const char *fmt, ...);
+#endif
 
 NS_KRMOVIE_BEGIN
+
+#ifdef __SWITCH__
+// [K2S V5] layer-mode RGBA upload (copy into tTVPBaseTexture) stats
+static unsigned g_k2sLayerUploads = 0;
+static unsigned long long g_k2sLayerUploadTotalUs = 0;
+static long long g_k2sLayerUploadMaxUs = 0;
+static unsigned g_k2sLayerUploadSlow = 0;
+static unsigned g_k2sLayerUploadFails = 0;
+#endif
 
 VideoPresentLayer::~VideoPresentLayer()
 {
@@ -32,13 +45,39 @@ tTVPBaseTexture* VideoPresentLayer::GetFrontBuffer()
 	FrameMove();
 	int n = m_nCurBmpBuff;
 	m_nCurBmpBuff = !m_nCurBmpBuff;
-	if (m_BmpBits[n] && pic.data[0]) {
+	bool k2sUpdOk = (m_BmpBits[n] != nullptr && pic.data[0] != nullptr);
+#ifdef __SWITCH__
+	auto k2sT0 = std::chrono::steady_clock::now();
+#endif
+	if (k2sUpdOk) {
 		m_BmpBits[n]->Update(pic.data[0], pic.width * 4, 0, 0, pic.width, pic.height);
 		// [K2S P1] The copy into the software texture above is synchronous; return the
 		// RGBA buffer to the exact-resolution pool instead of freeing/reallocating per frame.
 		ReleaseRGBAFrameBuffer(pic.data[0], pic.width, pic.height);
 		pic.data[0] = nullptr;
 	}
+#ifdef __SWITCH__
+	long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+	if (k2sUpdOk) {
+		++g_k2sLayerUploads;
+		g_k2sLayerUploadTotalUs += (unsigned long long)k2sUs;
+		if (k2sUs > g_k2sLayerUploadMaxUs) g_k2sLayerUploadMaxUs = k2sUs;
+		if (k2sUs >= 6000 && g_k2sLayerUploadSlow < 80) {
+			++g_k2sLayerUploadSlow;
+			K2SDiagLog("KV5 layer upload slow W=%d H=%d us=%lld n=%u", pic.width, pic.height, k2sUs, g_k2sLayerUploads);
+		}
+		if ((g_k2sLayerUploads % 120) == 0) {
+			K2SDiagLog("KV5 layer upload W=%d H=%d avgUs=%llu maxUs=%lld n=%u slow=%u",
+				pic.width, pic.height, g_k2sLayerUploadTotalUs / g_k2sLayerUploads,
+				g_k2sLayerUploadMaxUs, g_k2sLayerUploads, g_k2sLayerUploadSlow);
+		}
+	} else {
+		++g_k2sLayerUploadFails;
+		if (g_k2sLayerUploadFails <= 20)
+			K2SDiagLog("KV5 layer upload FAIL W=%d H=%d bmp=%d data=%d", pic.width, pic.height,
+				m_BmpBits[n] != nullptr ? 1 : 0, pic.data[0] != nullptr ? 1 : 0);
+	}
+#endif
 	return m_BmpBits[n];
 }
 
@@ -89,6 +128,15 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 	int width = pic.iWidth, height = pic.iHeight;
 	if (width <= 0 || height <= 0) return -1;
 
+#ifdef __SWITCH__
+	bool k2sDiagFirst = (width != m_diagLastW || height != m_diagLastH);
+	if (k2sDiagFirst) {
+		K2SDiagLog("KV5 vid decode out mode=layer W=%d H=%d fmt=%d lines=%d/%d/%d",
+			width, height, (int)pic.format, pic.iLineSize[0], pic.iLineSize[1], pic.iLineSize[2]);
+		m_diagLastW = width; m_diagLastH = height;
+	}
+#endif
+
 	// [K2S P1] Reuse an exact-size RGBA buffer from this overlay's pool instead of
 	// allocating/freeing a multi-MB block for every frame. AcquireRGBAFrameBuffer only
 	// returns an entry with exactly matching width/height; other sizes are freed.
@@ -101,14 +149,53 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 		AV_PIX_FMT_RGBA, /*sws_flags*/SWS_FAST_BILINEAR, NULL, NULL, NULL);
 	if (!img_convert_ctx) {
 		ReleaseRGBAFrameBuffer(data, width, height);
+#ifdef __SWITCH__
+		static unsigned k2sCtxFailLogged = 0;
+		if (k2sCtxFailLogged < 40) {
+			++k2sCtxFailLogged;
+			K2SDiagLog("KV5 yuv2rgba FAIL W=%d H=%d reason=sws_ctx_null n=%u", width, height, k2sCtxFailLogged);
+		}
+#endif
 		return -1;
 	}
 	int processed = sws_scale(img_convert_ctx, pic.data, pic.iLineSize, 0, pic.iHeight, &data, &datasize);
 	if (processed != height) {
 		// Do not enqueue a partially converted / failed frame.
 		ReleaseRGBAFrameBuffer(data, width, height);
+#ifdef __SWITCH__
+		static unsigned k2sSwsFailLogged = 0;
+		if (k2sSwsFailLogged < 40) {
+			++k2sSwsFailLogged;
+			K2SDiagLog("KV5 yuv2rgba FAIL W=%d H=%d reason=sws_ret swsRet=%d n=%u", width, height, processed, k2sSwsFailLogged);
+		}
+#endif
 		return -1;
 	}
+#ifdef __SWITCH__
+	if (k2sDiagFirst) {
+		// [K2S V5] YUV->RGBA conversion result for the first frame of this resolution:
+		// cheap sample checksum + channel means (sample every 4th pixel) to catch all-black/
+		// all-white/blank frames and detect wrong strides or color conversion.
+		const size_t k2sPixels = (size_t)width * (size_t)height;
+		unsigned long long k2sSr = 0, k2sSg = 0, k2sSb = 0, k2sSa = 0, k2sHash = 14695981039346656037ULL;
+		size_t k2sSamp = 0;
+		for (size_t i = 0; i < k2sPixels; i += 4) {
+			const uint8_t *p = data + i * 4;
+			k2sSr += p[0]; k2sSg += p[1]; k2sSb += p[2]; k2sSa += p[3];
+			k2sHash = (k2sHash ^ (unsigned long long)p[0]) * 1099511628211ULL;
+			k2sHash = (k2sHash ^ (unsigned long long)p[1]) * 1099511628211ULL;
+			k2sHash = (k2sHash ^ (unsigned long long)p[2]) * 1099511628211ULL;
+			k2sHash = (k2sHash ^ (unsigned long long)p[3]) * 1099511628211ULL;
+			++k2sSamp;
+		}
+		unsigned long long k2sMr = k2sSamp ? k2sSr / k2sSamp : 0, k2sMg = k2sSamp ? k2sSg / k2sSamp : 0,
+			k2sMb = k2sSamp ? k2sSb / k2sSamp : 0, k2sMa = k2sSamp ? k2sSa / k2sSamp : 0;
+		const char *k2sFlag = (k2sMr < 4 && k2sMg < 4 && k2sMb < 4) ? "BLACK" :
+			((k2sMr > 250 && k2sMg > 250 && k2sMb > 250) ? "WHITE" : "OK");
+		K2SDiagLog("KV5 yuv2rgba ok=1 W=%d H=%d swsRet=%d pitch=%d meanR=%llu meanG=%llu meanB=%llu meanA=%llu cksum=%016llx samp=%llu flag=%s",
+			width, height, processed, datasize, k2sMr, k2sMg, k2sMb, k2sMa, k2sHash, (unsigned long long)k2sSamp, k2sFlag);
+	}
+#endif
 
 	int remain;
 	{

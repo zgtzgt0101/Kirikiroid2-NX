@@ -1,6 +1,20 @@
 #include "YUVSprite.h"
+#ifdef __SWITCH__
+#include <chrono>
+extern "C" void K2SDiagLog(const char *fmt, ...);
+#endif
 
 using namespace cocos2d;
+
+#ifdef __SWITCH__
+// [K2S V5] TVPYUVSprite texture upload stats (overlay path / YUV planes)
+static unsigned g_k2sYuvUploads = 0;
+static unsigned long long g_k2sYuvUploadTotalUs = 0;
+static long long g_k2sYuvUploadMaxUs = 0;
+static unsigned g_k2sYuvUploadFails = 0;
+static unsigned g_k2sYuvUploadCreates = 0;
+static unsigned g_k2sYuvUploadSlow = 0;
+#endif
 
 // #define USE_VAO
 
@@ -80,6 +94,11 @@ void TVPYUVSprite::setupVBOAndVAO()
 
 void TVPYUVSprite::updateTextureDataInternal(cocos2d::Texture2D *pTex, const void* data, int width, int height, cocos2d::Texture2D::PixelFormat pixfmt)
 {
+	bool k2sOk = false;
+#ifdef __SWITCH__
+	bool k2sCreate = false;
+	auto k2sT0 = std::chrono::steady_clock::now();
+#endif
 	const cocos2d::Size &size = pTex->getContentSize();
 	cocos2d::Size videoSize(width, height);
 	if (size.width != videoSize.width || size.height != videoSize.height || pTex->getPixelFormat() != pixfmt) {
@@ -98,14 +117,41 @@ void TVPYUVSprite::updateTextureDataInternal(cocos2d::Texture2D *pTex, const voi
 			default:
 				break;
 			}
-			pTex->initWithData(data, datasize, pixfmt,
+			k2sOk = pTex->initWithData(data, datasize, pixfmt,
 				width, height, cocos2d::Size::ZERO);
+#ifdef __SWITCH__
+			k2sCreate = true;
+#endif
 			pTex = nullptr;
 		}
 }
 	if (pTex) {
-		pTex->updateWithData(data, 0, 0, width, height);
+		k2sOk = pTex->updateWithData(data, 0, 0, width, height);
 	}
+#ifdef __SWITCH__
+	long long k2sUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - k2sT0).count();
+	++g_k2sYuvUploads;
+	if (k2sCreate) ++g_k2sYuvUploadCreates;
+	if (k2sOk) {
+		g_k2sYuvUploadTotalUs += (unsigned long long)k2sUs;
+		if (k2sUs > g_k2sYuvUploadMaxUs) g_k2sYuvUploadMaxUs = k2sUs;
+		if (k2sUs >= 6000 && g_k2sYuvUploadSlow < 80) {
+			++g_k2sYuvUploadSlow;
+			K2SDiagLog("KV5 tex upload slow yuvsprite W=%d H=%d fmt=%d mode=%s us=%lld n=%u",
+				width, height, (int)pixfmt, k2sCreate ? "create" : "update", k2sUs, g_k2sYuvUploads);
+		}
+		if ((g_k2sYuvUploads % 120) == 0) {
+			K2SDiagLog("KV5 tex upload yuvsprite W=%d H=%d fmt=%d avgUs=%llu maxUs=%lld n=%u creates=%u fails=%u slow=%u",
+				width, height, (int)pixfmt, g_k2sYuvUploadTotalUs / g_k2sYuvUploads,
+				g_k2sYuvUploadMaxUs, g_k2sYuvUploads, g_k2sYuvUploadCreates, g_k2sYuvUploadFails, g_k2sYuvUploadSlow);
+		}
+	} else {
+		++g_k2sYuvUploadFails;
+		if (g_k2sYuvUploadFails <= 40)
+			K2SDiagLog("KV5 tex upload FAIL yuvsprite W=%d H=%d fmt=%d mode=%s us=%lld n=%u",
+				width, height, (int)pixfmt, k2sCreate ? "create" : "update", k2sUs, g_k2sYuvUploadFails);
+	}
+#endif
 }
 
 TVPYUVSprite::~TVPYUVSprite()

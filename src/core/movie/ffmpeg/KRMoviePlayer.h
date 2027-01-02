@@ -166,6 +166,9 @@ protected:
 	std::condition_variable m_condPicture;
 	struct SwsContext *img_convert_ctx = nullptr;
 	double m_curpts = 0;
+	// [K2S V5] last decoded frame size seen by this overlay (diagnostics only)
+	int m_diagLastW = -1;
+	int m_diagLastH = -1;
 };
 
 class VideoPresentOverlay : public TVPMoviePlayer // cocos2d compatible video display overlay
