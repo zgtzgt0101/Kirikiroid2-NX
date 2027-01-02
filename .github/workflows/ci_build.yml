@@ -72,10 +72,14 @@ jobs:
       - name: Prepare romfs assets
         run: |
           set -e
-          # pip/Pillow for the icon (Arch python splits pip out)
-          curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py || true
-          python3 /tmp/get-pip.py --user --quiet || true
-          python3 -m pip install --user --break-system-packages --quiet pillow || true
+          # Pillow for the icon: prefer the distro package, pip as fallback
+          (apt-get update -qq && apt-get install -y -qq python3-pil) || true
+          python3 -c 'from PIL import Image' 2>/dev/null || {
+            curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py || true
+            python3 /tmp/get-pip.py --user --break-system-packages --quiet || true
+            python3 -m pip install --user --break-system-packages --quiet pillow || true
+          }
+          python3 -c 'from PIL import Image; print("PIL ok")'
           APK=$GITHUB_WORKSPACE/../.cache/apk/Kirikiroid2_1.3.9.apk
           [ -f "$APK" ] || { mkdir -p "$(dirname "$APK")"; \
             curl -fsSL -o "$APK" \
