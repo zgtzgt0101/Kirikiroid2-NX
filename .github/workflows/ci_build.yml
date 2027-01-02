@@ -28,6 +28,10 @@ jobs:
       - name: Build custom portlibs
         run: |
           set -e
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=/opt/devkitpro/devkitARM
+          export PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH
+          which aarch64-none-elf-gcc || ls /opt/devkitpro
           mkdir -p ~/k2s-portlibs
           cd platforms/switch/tools/portlibs
           source env.sh
