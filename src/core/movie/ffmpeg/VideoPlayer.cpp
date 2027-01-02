@@ -233,7 +233,9 @@ void BasePlayer::Play()
 {
 	m_bStopStatus = false;
 
-	if (!m_ThreadId)
+	// [K2S P0] A naturally finished CThread keeps m_ThreadId non-null (entry() only
+	// clears m_bRunning); re-create it instead of silently skipping playback.
+	if (!m_ThreadId || !IsRunning())
 		Create();
 	
 	if (GetSpeed() == 0)

@@ -28,10 +28,19 @@ void CThread::Create()
 		TVPThrowExceptionMessage(TJS_W("thread already in running"));
 	}
 	m_bStop = false;
-	if (m_ThreadId) {
-		m_ThreadId->join(); delete m_ThreadId;
+	try {
+		if (m_ThreadId) {
+			if (m_ThreadId->joinable()) m_ThreadId->join();
+			delete m_ThreadId;
+			m_ThreadId = nullptr;
+		}
+		m_ThreadId = new std::thread(&CThread::entry, this);
+	} catch (...) {
+		// [K2S P0] Do not leave a half-created state: Play() may be retried after a
+		// transient ENOMEM from pthread_create (reported by TJS as "Not enough space").
+		m_bRunning = false;
+		throw;
 	}
-	m_ThreadId = new std::thread(&CThread::entry, this);
 }
 
 void CThread::StopThread(bool bWait /*= true*/)

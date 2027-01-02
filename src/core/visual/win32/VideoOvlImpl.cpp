@@ -248,14 +248,20 @@ void tTJSNI_VideoOverlay::Close()
 	// release VideoOverlay object
 	if(VideoOverlay)
 	{
+		// [K2S P0] Release the overlay instead of parking it in CachedOverlay.
+		// A cached player keeps its BasePlayer/VideoPlayer threads and up to
+		// MAX_BUFFER_COUNT full frame buffers alive for every Movie slot; this
+		// game creates 18 Movie objects, so the paused players accumulated until
+		// BasePlayer::Play() failed to create a thread (ENOMEM / "Not enough space").
+		iTVPVideoOverlay *old = VideoOverlay;
+		VideoOverlay = NULL;	// WndProc/event re-entry must see no active overlay
 		if (CachedOverlay) {
 			CachedOverlay->Release();
 			CachedOverlay = nullptr;
 		}
-		VideoOverlay->SetVisible(false);
-		VideoOverlay->Pause();
-		CachedOverlay = VideoOverlay;
-		VideoOverlay = NULL;
+		old->SetVisible(false);
+		old->Pause();
+		old->Release();	// ~BasePlayer: abort input, join player threads, free frame buffers
 //		::SetFocus(Window->GetWindowHandle());
 	}
 	if(LocalTempStorageHolder)
@@ -282,14 +288,17 @@ void tTJSNI_VideoOverlay::Shutdown()
 	try
 	{
 		if (VideoOverlay) {
+			// [K2S P0] Same as Close(): release the paused overlay and its threads/buffers
+			// instead of retaining it in CachedOverlay.
+			iTVPVideoOverlay *old = VideoOverlay;
+			VideoOverlay = NULL;
 			if (CachedOverlay) {
 				CachedOverlay->Release();
 				CachedOverlay = nullptr;
 			}
-			VideoOverlay->SetVisible(false);
-			VideoOverlay->Pause();
-			CachedOverlay = VideoOverlay;
-			VideoOverlay = NULL;
+			old->SetVisible(false);
+			old->Pause();
+			old->Release();
 		}
 	}
 	catch(...)
