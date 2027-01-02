@@ -159,7 +159,11 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index)
 		return -1;
 	}
 	int processed = sws_scale(img_convert_ctx, pic.data, pic.iLineSize, 0, pic.iHeight, &data, &datasize);
-	if (processed != height) {
+	// [K2S V6a] Accept both success conventions: generic/x86 sws_scale() returns
+	// the converted height, while FFmpeg 3.2.19's aarch64 NEON unscaled
+	// YUV420P->RGBA wrapper returns 0 on success. Still reject negative error
+	// codes and partial/non-full results so real conversion failures fail.
+	if (processed != height && processed != 0) {
 		// Do not enqueue a partially converted / failed frame.
 		ReleaseRGBAFrameBuffer(data, width, height);
 #ifdef __SWITCH__
