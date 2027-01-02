@@ -46,6 +46,7 @@ jobs:
           set -e
           export K2NX_WS=$GITHUB_WORKSPACE/..
           (apt-get update -qq && apt-get install -y -qq 7zip) || true
+          command -v 7zz >/dev/null && ln -sf "$(command -v 7zz)" /usr/local/bin/7z || true
           bash platforms/switch/tools/fetch_lzma_sdk.sh
 
       - name: Cache portlibs
